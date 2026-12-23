@@ -40,8 +40,8 @@ local_conf_header:
     SSTATE_DIR = "${TOPDIR}/../sstate-cache"
 
   keystone-p550-stage: |
-    # This enables the VF2-source-based P550 integration build. It remains a
-    # hardware-validation image until all gates in docs/PORTING.md pass.
+    # This enables the Keystone Group P550 integration build. It remains a
+    # hardware-validation image until all gates in docs/KEYSTONE-GROUP.md pass.
     KEYSTONE_P550_STAGE = "sm-integration-test"
     KEYSTONE_P550_SM_ENABLED = "1"
 

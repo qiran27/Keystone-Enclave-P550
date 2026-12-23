@@ -29,6 +29,7 @@ fi
 
 sudo apt-get "${apt_proxy_args[@]}" install -y \
   build-essential \
+  cmake g++-riscv64-linux-gnu kmod device-tree-compiler flex bison libssl-dev libelf-dev bc \
   chrpath \
   cpio \
   debianutils \

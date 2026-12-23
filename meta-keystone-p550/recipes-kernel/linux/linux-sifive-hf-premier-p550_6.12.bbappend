@@ -1,3 +1,4 @@
+FILESEXTRAPATHS:prepend := "${THISDIR}/files:${THISDIR}/../../../sources/keystone-group-p550:"
 # The exact kernel revision is pinned by meta-sifive and sources.lock.yml.
 # Avoid requiring an SSH credential or a local branch ref for that immutable
 # commit; fetch-sources.sh deliberately checks out locked commits detached.
@@ -20,12 +21,15 @@ SRC_URI:append = " \
     file://eswin-cipher/eswin-mailbox-dt.h \
     file://keystone-driver/Kconfig \
     file://keystone-driver/Makefile \
-    file://keystone-vf2-driver-finalize-cleanup.patch;apply=no \
-    git://github.com/its-valentinvp/keystone.git;protocol=https;branch=vf2-support;name=keystone;destsuffix=keystone-vf2 \
+    file://0003-p550-hsm-cpu-lease.patch \
+    file://linux-keystone-driver \
+    file://sdk \
 "
 
-SRCREV_keystone = "c5f7ac3977f50309ac816b54f470c4021573bf5e"
-SRCREV_FORMAT = "meta_machine_keystone"
+SRCREV_FORMAT = "meta_machine"
+# The local Group tree removes the old Git suffix from PKGV. Bump only
+# the package epoch so upgrades from the VF2-based feed stay monotonic.
+PKGE = "1"
 
 SRC_URI:remove = " \
     git://git@github.com/sifive/riscv-linux.git;protocol=ssh;name=machine;branch=${KBRANCH} \
@@ -56,20 +60,10 @@ do_patch:append() {
     install -m 0644 ${UNPACKDIR}/eswin-cipher/eswin-mailbox-dt.h \
         ${S}/include/dt-bindings/mailbox/eswin-mailbox.h
 
-    cp -a ${UNPACKDIR}/keystone-vf2/linux-keystone-driver \
-        ${S}/drivers/misc/keystone
-    sed -i 's/\r$//' ${S}/drivers/misc/keystone/keystone-ioctl.c
-    patch -d ${S}/drivers/misc/keystone -p1 \
-        < ${UNPACKDIR}/keystone-vf2-driver-finalize-cleanup.patch
-    install -m 0644 ${UNPACKDIR}/keystone-driver/Kconfig \
-        ${S}/drivers/misc/keystone/Kconfig
-    install -m 0644 ${UNPACKDIR}/keystone-driver/Makefile \
-        ${S}/drivers/misc/keystone/Makefile
-    install -m 0644 \
-        ${UNPACKDIR}/keystone-vf2/sdk/include/shared/sm_call.h \
-        ${S}/drivers/misc/keystone/sm_call.h
-    install -m 0644 \
-        ${UNPACKDIR}/keystone-vf2/sdk/include/shared/keystone_user.h \
-        ${S}/drivers/misc/keystone/keystone_user.h
+    install -d ${S}/drivers/misc/keystone/shared
+    install -m 0644 ${UNPACKDIR}/linux-keystone-driver/*.[ch] \
+        ${UNPACKDIR}/keystone-driver/Kconfig ${UNPACKDIR}/keystone-driver/Makefile \
+        ${S}/drivers/misc/keystone/
+    install -m 0644 ${UNPACKDIR}/sdk/include/shared/*.h \
+        ${S}/drivers/misc/keystone/shared/
 }
-FILESEXTRAPATHS:prepend := "${THISDIR}/files:"

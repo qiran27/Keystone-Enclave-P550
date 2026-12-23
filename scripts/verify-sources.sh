@@ -9,4 +9,6 @@ if [[ ! -x "${python_bin}" ]]; then
   exit 2
 fi
 
+group_id="$("${python_bin}" "${project_dir}/scripts/group-source-id.py")"
+echo "LOCAL    keystone-group-p550          $group_id"
 exec "${python_bin}" "${project_dir}/scripts/source-lock.py" verify

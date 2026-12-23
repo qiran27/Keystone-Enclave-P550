@@ -1,0 +1,26 @@
+Subject: [PATCH] platform: eswin: initialize the shared UART0 only on cold boot
+
+OpenSBI calls early_init(false) on secondary hart starts, including both
+directions of the Linux/Group worker handoff. Reprogramming UART0 at that
+point changes the divisor, interrupts and FIFO of the active Linux console.
+Keep the global console setup on the boot hart and retain per-hart final_init.
+
+Upstream-Status: Inappropriate [Keystone Group P550 CPU leasing]
+
+diff --git a/platform/eswin/eic770x/platform.c b/platform/eswin/eic770x/platform.c
+--- a/platform/eswin/eic770x/platform.c
++++ b/platform/eswin/eic770x/platform.c
+@@ -217,8 +217,11 @@ static int eic770x_early_init(bool cold_boot)
+ 	int ret;
+ 	u32 bdiv_f, base_baud;
+ 
+-	if (cold_boot)
+-		sbi_system_reset_add_device(&eic770x_reset);
++	/* The shared UART belongs to the running OS on HSM hart starts. */
++	if (!cold_boot)
++		return 0;
++
++	sbi_system_reset_add_device(&eic770x_reset);
+ 
+ 	ret =  uart8250_init(EIC770X_UART0_ADDR,
+ 			EIC770X_UART_CLK,

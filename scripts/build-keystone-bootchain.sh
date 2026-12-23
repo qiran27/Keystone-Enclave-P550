@@ -4,72 +4,65 @@ set -euo pipefail
 project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 artifact_dir="${project_dir}/artifacts/keystone"
 deploy_dir="${project_dir}/build/tmp/deploy/images/hifive-premier-p550"
-vf2_revision="c5f7ac3977f50309ac816b54f470c4021573bf5e"
-
 cd "${project_dir}"
 ./scripts/verify-sources.sh
-
-actual_revision="$(git -C sources/keystone-vf2 rev-parse HEAD)"
-if [[ "${actual_revision}" != "${vf2_revision}" ]]; then
-  echo "Wrong Keystone VF2 revision: ${actual_revision}" >&2
-  exit 3
-fi
-
+group_id="$(python3 scripts/group-source-id.py)"
 ./scripts/kas-build.sh build
+[[ "$group_id" == "$(python3 scripts/group-source-id.py)" ]] || {
+  echo "Group source changed during build" >&2
+  exit 3
+}
 
 bootloader="${deploy_dir}/bootloader_ddr5_secboot.bin"
 sm_reference="${deploy_dir}/fw_payload.bin"
 sm_elf="${deploy_dir}/fw_payload.elf"
-sm_measurement_size=0x40000
-if [[ ! -s "${bootloader}" ]]; then
-  echo "Keystone bootloader was not deployed at ${bootloader}" >&2
+for f in "$bootloader" "$sm_reference" "$sm_elf"; do
+  [[ -s "$f" ]] || { echo "Missing $f" >&2; exit 4; }
+done
+symbols="$(nm -n "$sm_elf")"
+symbol() {
+  awk -v key="$1" '$3 == key { print "0x" $1; found=1 } END { exit !found }' <<<"$symbols"
+}
+fw_start="$(symbol _fw_start)"
+fw_rw_start="$(symbol _fw_rw_start)"
+fw_end="$(symbol _fw_end)"
+# Four 16 KiB stacks and the EIC770x OpenSBI heap precede U-Boot.
+sm_measurement_size=$((fw_rw_start - fw_start))
+if (( fw_start != 0x80000000 || sm_measurement_size <= 0 ||
+      fw_rw_start >= fw_end || fw_end + 0x1c000 > 0x80200000 ||
+      $(stat -c '%s' "$sm_reference") < sm_measurement_size )); then
+  echo "Unexpected P550 firmware layout: $fw_start $fw_rw_start $fw_end" >&2
   exit 4
 fi
-if [[ ! -s "${sm_reference}" ]]; then
-  echo "Keystone SM reference image was not deployed at ${sm_reference}" >&2
-  exit 4
-fi
-if (( $(stat -c '%s' "${sm_reference}") < sm_measurement_size )); then
-  echo "Keystone SM reference image is shorter than ${sm_measurement_size} bytes." >&2
-  exit 4
-fi
-if [[ ! -s "${sm_elf}" ]]; then
-  echo "Keystone SM ELF was not deployed at ${sm_elf}" >&2
-  exit 4
-fi
-fw_start="$(nm -n "${sm_elf}" | awk '$3 == "_fw_start" { value = "0x" $1 } END { print value }')"
-fw_rw_start="$(nm -n "${sm_elf}" | awk '$3 == "_fw_rw_start" { value = "0x" $1 } END { print value }')"
-if [[ -z "${fw_start}" || -z "${fw_rw_start}" ]] || \
-   (( fw_rw_start - fw_start != sm_measurement_size )); then
-  echo "Unexpected OpenSBI RX measurement range: ${fw_start:-missing}..${fw_rw_start:-missing}" >&2
-  echo "Update the P550 verifier before publishing this bootchain." >&2
-  exit 4
-fi
+symbol group_run_hart >/dev/null || { echo "Missing Group SM in fw_payload.elf" >&2; exit 5; }
+# The HFP550 nsign.cfg packs a plaintext payload. An old bootchain deploy
+# cache can otherwise silently pair a previous SM with the new manifest.
+python3 - "$bootloader" "$sm_reference" "$sm_elf" <<'PY'
+from pathlib import Path
+import struct
+import sys
 
-sm_marker="Keystone security monitor has been initialized"
-sm_evidence=""
-if command -v strings >/dev/null 2>&1; then
-  for candidate in \
-    "${deploy_dir}/fw_payload.elf" \
-    "${deploy_dir}/fw_payload.bin" \
-    "${deploy_dir}/fw_dynamic.elf" \
-    "${deploy_dir}/fw_dynamic.bin"; do
-    if [[ -s "${candidate}" ]] && \
-       grep -Fq "${sm_marker}" < <(strings "${candidate}"); then
-      sm_evidence="${candidate}"
-      break
-    fi
-  done
-
-  if [[ -z "${sm_evidence}" ]]; then
-    echo "The deployed OpenSBI images do not contain the expected Keystone SM marker." >&2
-    echo "Checked fw_payload and fw_dynamic before the signed secboot wrapper was generated." >&2
-    exit 5
-  fi
-else
-  echo "The strings command is required to verify the unwrapped OpenSBI image." >&2
-  exit 5
-fi
+boot, payload, elf = (Path(p).read_bytes() for p in sys.argv[1:])
+if payload not in boot:
+    raise SystemExit("Bootloader does not contain the deployed fw_payload.bin")
+if elf[:6] != b"\x7fELF\x02\x01":
+    raise SystemExit("Expected an ELF64 little-endian OpenSBI image")
+phoff, = struct.unpack_from("<Q", elf, 32)
+stride, count = struct.unpack_from("<HH", elf, 54)
+checked = 0
+for i in range(count):
+    kind, flags, offset, _, addr, size = struct.unpack_from("<IIQQQQ", elf, phoff + stride * i)
+    if kind != 1 or not size:
+        continue
+    start = addr - 0x80000000
+    if start < 0 or payload[start:start+size] != elf[offset:offset+size]:
+        raise SystemExit("OpenSBI ELF and deployed firmware differ")
+    checked += bool(flags & 1)
+if not checked:
+    raise SystemExit("No executable OpenSBI segment found")
+print("Verified Group ELF, firmware and packaged bootloader")
+PY
+sm_evidence="$sm_elf"
 
 mkdir -p "${artifact_dir}"
 install -m 0644 "${bootloader}" \
@@ -81,8 +74,8 @@ cat > "${artifact_dir}/bootchain-manifest.txt" <<EOF
 artifact=bootloader_ddr5_secboot.bin
 board=hifive-premier-p550
 release_base=2025.11.00-HFP550
-keystone_source=its-valentinvp/keystone
-keystone_revision=${vf2_revision}
+keystone_source=keystone-group-p550
+keystone_group_sha256=$group_id
 security_monitor=enabled
 attestation=test-only-no-device-root-key
 attestation_sm_reference=fw_payload.bin
@@ -96,4 +89,4 @@ EOF
 
 echo "Keystone test bootchain: ${artifact_dir}/bootloader_ddr5_secboot.bin"
 echo "Manifest: ${artifact_dir}/bootchain-manifest.txt"
-echo "This artifact still requires the hardware gates in docs/VALIDATION.md."
+echo "This artifact still requires the hardware gates in docs/KEYSTONE-GROUP.md."

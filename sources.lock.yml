@@ -66,12 +66,7 @@ components:
   nsign:
     url: https://github.com/eswincomputing/Esbd-77serial-nsign.git
     revision: 0ec1fc15df7677ec70506cc3ca81c636a335c308
-  keystone-vf2:
-    url: https://github.com/its-valentinvp/keystone.git
-    revision: c5f7ac3977f50309ac816b54f470c4021573bf5e
-    directory: keystone-vf2
-    branch: vf2-support
-    purpose: source-baseline-for-sm-driver-sdk-runtime-and-examples
+  # Local sources/keystone-group-p550 is deliberately outside Git checkout management.
   keystone-upstream-reference:
     url: https://github.com/keystone-enclave/keystone.git
     revision: 73aeab79b97f4cea3e418897841e5534fc978f4b

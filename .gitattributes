@@ -14,5 +14,10 @@
 *.cpp text eol=lf
 *.S text eol=lf
 
-# Git records these as symbolic links in their own source repositories. They
-# are downloaded on Linux and are deliberately not embedded in this repo.
+# Preserve imported Group sources byte for byte, including third-party codecs.
+sources/keystone-group-p550/** -text -whitespace
+# These imported headings use seven equals signs as an underline.
+sources/keystone-group-p550/group-pmp-test/fio-bench/vendor/fio-3.28/doc/fio_doc.rst conflict-marker-size=47
+sources/keystone-group-p550/group-pmp-test/mediabench-ii/vendor/codecs/mpeg2/src/mpeg2enc/CHANGES conflict-marker-size=47
+sources/keystone-group-p550/group-pmp-test/mediabench-ii/vendor/codecs/tmn-1.7/README conflict-marker-size=47
+sources/keystone-group-p550/group-pmp-test/mediabench-ii/vendor/codecs/tmndec-1.7/README conflict-marker-size=47

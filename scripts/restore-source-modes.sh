@@ -35,6 +35,7 @@ while IFS= read -r -d '' git_marker; do
   done < <(git -C "${repo_dir}" ls-files --stage -z)
 
   repo_count=$((repo_count + 1))
-done < <(find "${sources_dir}" \( -type d -o -type f \) -name .git -print0)
+done < <(find "${sources_dir}" -path "${sources_dir}/keystone-group-p550" -prune -o \
+  \( -type d -o -type f \) -name .git -print0 -prune)
 
 echo "Restored tracked file modes in ${repo_count} source repositories."

@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0
 
+config RISCV_HSM_CPU_LEASE
+	bool "P550 HSM CPU lease for Keystone Group"
+	depends on RISCV_SBI && SMP && HOTPLUG_CPU
+
 config KEYSTONE_DRIVER
 	tristate "Keystone enclave host driver"
-	depends on RISCV
+	depends on RISCV_HSM_CPU_LEASE
 	help
 	  Host-side Linux driver for Keystone enclaves. This copy is built from
-	  the locked Keystone official VisionFive2 implementation and must match
+	  the local Keystone Group P550 implementation and must match
 	  the Security Monitor integrated into the P550 OpenSBI bootchain.

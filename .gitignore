@@ -11,6 +11,18 @@ artifacts/
 # Component repositories are downloaded from sources.lock.yml.
 sources/*
 !sources/.gitkeep
+!sources/keystone-group-p550/
+/sources/keystone-group-p550/sm/tools/fw_*.bin
+/sources/keystone-group-p550/sm/tools/fw_*.elf
+/sources/keystone-group-p550/sm/tools/hashgen
+/sources/keystone-group-p550/sm/tests/cmocka/*.a
+/sources/keystone-group-p550/group-pmp-test/sqlite-bench-master/build-codex/
+/sources/keystone-group-p550/group-pmp-test/mediabench-ii/dist/
+/sources/keystone-group-p550/group-pmp-test/mediabench-ii/vendor/mediabench2_video/
+/sources/keystone-group-p550/group-pmp-test/fio-bench/dist/
+/sources/keystone-group-p550/**/CVS/
+__pycache__/
+*.pyc
 
 # Local editor state
 .venv/

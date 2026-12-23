@@ -12,10 +12,10 @@ Usage:
 
 Examples:
   ./publish-github.sh prepare
-  ./publish-github.sh publish https://github.com/USER/keystone-p550-system.git main
+  ./publish-github.sh publish https://github.com/qiran27/Keystone-Enclave-P550.git Keystone-Group-P550
 
 The script stages only the reproducibility metadata, integration layer,
-documentation and helper scripts. It never stages sources, build output,
+documentation, helper scripts and the local P550 Group sources. It skips build output,
 download caches, sstate, virtual environments or arbitrary root files.
 EOF
 }
@@ -53,6 +53,7 @@ required_paths=(
   publish-release-assets.sh
   scripts/check-project.sh
   sources/.gitkeep
+  sources/keystone-group-p550
 )
 
 for path in "${required_paths[@]}"; do
@@ -65,6 +66,14 @@ done
 # The allowlist prevents local notes and generated artifacts from being added
 # by a broad `git add .` command.
 git add -A -- "${required_paths[@]}"
+git ls-files -z sources/keystone-group-p550/ | python3 -c '
+import sys
+for path in sys.stdin.buffer.read().split(b"\0"):
+    if path:
+        with open(path, "rb") as stream:
+            if stream.read(2) == b"#!":
+                sys.stdout.buffer.write(path + b"\0")
+' | git update-index --chmod=+x -z --stdin
 
 # This helper belonged to the retired full-rootfs workflow. Remove a stale
 # staged copy when upgrading a repository that had already prepared it.
@@ -83,33 +92,6 @@ done < <(find scripts -maxdepth 1 -type f -name '*.sh' -print0)
 git update-index --chmod=-x scripts/source-lock.py
 ./scripts/check-project.sh
 
-while IFS= read -r staged_file; do
-  staged_size="$(git cat-file -s ":${staged_file}")"
-  if (( staged_size > 2 * 1024 * 1024 )); then
-    echo "Refusing to publish unexpectedly large source file (${staged_size} bytes):" >&2
-    echo "  ${staged_file}" >&2
-    exit 2
-  fi
-done < <(git diff --cached --name-only --diff-filter=ACMR)
-
-unexpected=()
-while IFS= read -r tracked; do
-  case "${tracked}" in
-    sources/.gitkeep) ;;
-    sources/*|build/*|downloads/*|sstate-cache/*|release-cache/*|\
-    artifacts/*|flash/*|.venv/*|tmp/*)
-      unexpected+=("${tracked}")
-      ;;
-  esac
-done < <(git ls-files)
-
-if (( ${#unexpected[@]} > 0 )); then
-  echo "Refusing to publish generated or embedded source files:" >&2
-  printf '  %s\n' "${unexpected[@]}" >&2
-  echo "Remove them from the Git index before publishing." >&2
-  exit 2
-fi
-
 echo "Files prepared for publication:"
 git --no-pager diff --cached --name-status
 echo
@@ -123,8 +105,7 @@ if [[ "${mode}" == "prepare" ]]; then
 fi
 
 remote_url="${2:-}"
-remote_branch="${3:-$(git branch --show-current)}"
-remote_branch="${remote_branch:-main}"
+remote_branch="${3:-Keystone-Group-P550}"
 
 if existing_url="$(git remote get-url origin 2>/dev/null)"; then
   if [[ -n "${remote_url}" && "${remote_url}" != "${existing_url}" ]]; then

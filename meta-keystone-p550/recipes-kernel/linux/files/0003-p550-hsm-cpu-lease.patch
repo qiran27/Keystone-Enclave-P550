@@ -1,0 +1,256 @@
+Subject: [PATCH] riscv: P550 offline CPU lease and event IPI
+
+Upstream-Status: Inappropriate [Keystone Group P550 ABI]
+
+diff --git a/arch/riscv/include/asm/hsm_cpu_lease.h b/arch/riscv/include/asm/hsm_cpu_lease.h
+new file mode 100644
+--- /dev/null
++++ b/arch/riscv/include/asm/hsm_cpu_lease.h
+@@ -0,0 +1,17 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _ASM_RISCV_HSM_CPU_LEASE_H
++#define _ASM_RISCV_HSM_CPU_LEASE_H
++#include <linux/types.h>
++#define RISCV_HSM_CPU_LEASE_EVENT_IPI 1
++struct riscv_hsm_cpu_lease_ops {
++	bool (*requested)(unsigned int cpu);
++	void (*enter)(unsigned int cpu);
++	void (*event)(unsigned int cpu);
++};
++int riscv_hsm_cpu_lease_register(const struct riscv_hsm_cpu_lease_ops *ops);
++void riscv_hsm_cpu_lease_unregister(const struct riscv_hsm_cpu_lease_ops *ops);
++int riscv_hsm_cpu_lease_start(unsigned int cpu);
++int riscv_hsm_cpu_lease_notify(unsigned int cpu);
++void riscv_hsm_cpu_lease_event(unsigned int cpu);
++void riscv_hsm_cpu_lease_callin(unsigned int cpu);
++#endif
+diff --git a/arch/riscv/kernel/cpu_ops_sbi.c b/arch/riscv/kernel/cpu_ops_sbi.c
+--- a/arch/riscv/kernel/cpu_ops_sbi.c
++++ b/arch/riscv/kernel/cpu_ops_sbi.c
+@@ -6,6 +6,11 @@
+  */
+ 
+ #include <linux/init.h>
++#include <linux/cpu.h>
++#include <linux/module.h>
++#include <asm/hsm_cpu_lease.h>
++#include <asm/cacheflush.h>
++#include <asm/tlbflush.h>
+ #include <linux/mm.h>
+ #include <linux/sched/task_stack.h>
+ #include <asm/cpu_ops.h>
+@@ -62,6 +67,98 @@
+ }
+ #endif
+ 
++#ifdef CONFIG_RISCV_HSM_CPU_LEASE
++static const struct riscv_hsm_cpu_lease_ops __rcu *lease_ops;
++static DEFINE_MUTEX(lease_lock);
++static DEFINE_PER_CPU(bool, lease_boot);
++
++int riscv_hsm_cpu_lease_register(const struct riscv_hsm_cpu_lease_ops *ops)
++{
++	int ret = 0;
++
++	if (!ops || !ops->requested || !ops->enter || !ops->event)
++		return -EINVAL;
++	mutex_lock(&lease_lock);
++	if (rcu_access_pointer(lease_ops))
++		ret = -EBUSY;
++	else
++		rcu_assign_pointer(lease_ops, ops);
++	mutex_unlock(&lease_lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(riscv_hsm_cpu_lease_register);
++
++void riscv_hsm_cpu_lease_unregister(const struct riscv_hsm_cpu_lease_ops *ops)
++{
++	mutex_lock(&lease_lock);
++	if (rcu_access_pointer(lease_ops) == ops)
++		RCU_INIT_POINTER(lease_ops, NULL);
++	mutex_unlock(&lease_lock);
++	synchronize_rcu();
++}
++EXPORT_SYMBOL_GPL(riscv_hsm_cpu_lease_unregister);
++
++void riscv_hsm_cpu_lease_event(unsigned int cpu)
++{
++	const struct riscv_hsm_cpu_lease_ops *ops;
++
++	rcu_read_lock();
++	ops = rcu_dereference(lease_ops);
++	if (ops)
++		ops->event(cpu);
++	rcu_read_unlock();
++}
++
++/* The driver pins its module from before remove_cpu through STOPPED.
++ * Only the explicit lease boot consumes this flag. Normal add_cpu must
++ * take the Linux path even while the driver still owns its runner. */
++void riscv_hsm_cpu_lease_callin(unsigned int cpu)
++{
++	const struct riscv_hsm_cpu_lease_ops *ops;
++
++	if (!smp_load_acquire(&per_cpu(lease_boot, cpu)))
++		return;
++	local_flush_icache_all();
++	local_flush_tlb_all();
++	ops = rcu_access_pointer(lease_ops);
++	if (ops && ops->requested(cpu))
++		ops->enter(cpu);
++	smp_store_release(&per_cpu(lease_boot, cpu), false);
++	sbi_hsm_hart_stop();
++	for (;;)
++		cpu_relax();
++}
++
++int riscv_hsm_cpu_lease_start(unsigned int cpu)
++{
++	const struct riscv_hsm_cpu_lease_ops *ops;
++	struct sbi_hart_boot_data *data;
++	int ret = -EBUSY;
++
++	if (!cpu || cpu >= nr_cpu_ids || !cpu_present(cpu) ||
++	    cpu_ops != &cpu_ops_sbi || cpuid_to_hartid_map(cpu) != cpu ||
++	    cpuid_to_hartid_map(0) != 0)
++		return -EINVAL;
++	cpus_read_lock();
++	mutex_lock(&lease_lock);
++	ops = rcu_dereference_protected(lease_ops, lockdep_is_held(&lease_lock));
++	data = &per_cpu(boot_data, cpu);
++	if (!ops || !ops->requested(cpu) || cpu_online(cpu) ||
++	    !data->task_ptr || !data->stack_ptr || per_cpu(lease_boot, cpu) ||
++	    sbi_hsm_hart_get_status(cpu) != SBI_HSM_STATE_STOPPED)
++		goto out;
++	smp_store_release(&per_cpu(lease_boot, cpu), true);
++	ret = sbi_hsm_hart_start(cpu, __pa_symbol(secondary_start_sbi), __pa(data));
++	if (ret)
++		smp_store_release(&per_cpu(lease_boot, cpu), false);
++out:
++	mutex_unlock(&lease_lock);
++	cpus_read_unlock();
++	return ret;
++}
++EXPORT_SYMBOL_GPL(riscv_hsm_cpu_lease_start);
++#endif
++
+ static int sbi_cpu_start(unsigned int cpuid, struct task_struct *tidle)
+ {
+ 	unsigned long boot_addr = __pa_symbol(secondary_start_sbi);
+@@ -69,6 +166,10 @@
+ 	unsigned long hsm_data;
+ 	struct sbi_hart_boot_data *bdata = &per_cpu(boot_data, cpuid);
+ 
++#ifdef CONFIG_RISCV_HSM_CPU_LEASE
++	if (smp_load_acquire(&per_cpu(lease_boot, cpuid)))
++		return -EBUSY;
++#endif
+ 	/* Make sure tidle is updated */
+ 	smp_mb();
+ 	bdata->task_ptr = tidle;
+diff --git a/arch/riscv/kernel/smpboot.c b/arch/riscv/kernel/smpboot.c
+--- a/arch/riscv/kernel/smpboot.c
++++ b/arch/riscv/kernel/smpboot.c
+@@ -38,6 +38,7 @@
+ #include <asm/vector.h>
+ 
+ #include "head.h"
++#include <asm/hsm_cpu_lease.h>
+ 
+ static DECLARE_COMPLETION(cpu_running);
+ 
+@@ -211,6 +212,10 @@
+ {
+ 	struct mm_struct *mm = &init_mm;
+ 	unsigned int curr_cpuid = smp_processor_id();
++
++#ifdef CONFIG_RISCV_HSM_CPU_LEASE
++	riscv_hsm_cpu_lease_callin(curr_cpuid);
++#endif
+ 
+ 	if (has_vector()) {
+ 		/*
+diff --git a/arch/riscv/kernel/smp.c b/arch/riscv/kernel/smp.c
+--- a/arch/riscv/kernel/smp.c
++++ b/arch/riscv/kernel/smp.c
+@@ -28,6 +28,8 @@
+ #include <asm/cacheflush.h>
+ #include <asm/cpu_ops.h>
+ 
++#include <asm/hsm_cpu_lease.h>
++
+ enum ipi_message_type {
+ 	IPI_RESCHEDULE,
+ 	IPI_CALL_FUNC,
+@@ -37,6 +39,9 @@
+ 	IPI_TIMER,
+ 	IPI_CPU_BACKTRACE,
+ 	IPI_KGDB_ROUNDUP,
++#ifdef CONFIG_RISCV_HSM_CPU_LEASE
++	IPI_HSM_LEASE,
++#endif
+ 	IPI_MAX
+ };
+ 
+@@ -115,12 +120,29 @@
+ }
+ #endif
+ 
++#ifdef CONFIG_RISCV_HSM_CPU_LEASE
++int riscv_hsm_cpu_lease_notify(unsigned int cpu)
++{
++	if (cpu >= nr_cpu_ids || !cpu_online(cpu) ||
++	    nr_ipi <= IPI_HSM_LEASE || !ipi_desc[IPI_HSM_LEASE])
++		return -ENODEV;
++	send_ipi_single(cpu, IPI_HSM_LEASE);
++	return 0;
++}
++EXPORT_SYMBOL_GPL(riscv_hsm_cpu_lease_notify);
++#endif
++
+ static irqreturn_t handle_IPI(int irq, void *data)
+ {
+ 	unsigned int cpu = smp_processor_id();
+ 	int ipi = irq - ipi_virq_base;
+ 
+ 	switch (ipi) {
++#ifdef CONFIG_RISCV_HSM_CPU_LEASE
++	case IPI_HSM_LEASE:
++		riscv_hsm_cpu_lease_event(cpu);
++		break;
++#endif
+ 	case IPI_RESCHEDULE:
+ 		scheduler_ipi();
+ 		break;
+@@ -208,6 +230,9 @@
+ }
+ 
+ static const char * const ipi_names[] = {
++#ifdef CONFIG_RISCV_HSM_CPU_LEASE
++	[IPI_HSM_LEASE] = "Keystone HSM lease events",
++#endif
+ 	[IPI_RESCHEDULE]	= "Rescheduling interrupts",
+ 	[IPI_CALL_FUNC]		= "Function call interrupts",
+ 	[IPI_CPU_STOP]		= "CPU stop interrupts",
+diff --git a/arch/riscv/kernel/sbi-ipi.c b/arch/riscv/kernel/sbi-ipi.c
+--- a/arch/riscv/kernel/sbi-ipi.c
++++ b/arch/riscv/kernel/sbi-ipi.c
+@@ -57,7 +57,7 @@
+ 		return;
+ 	}
+ 
+-	virq = ipi_mux_create(BITS_PER_BYTE, sbi_send_ipi);
++	virq = ipi_mux_create((BITS_PER_BYTE + IS_ENABLED(CONFIG_RISCV_HSM_CPU_LEASE)), sbi_send_ipi);
+ 	if (virq <= 0) {
+ 		pr_err("unable to create muxed IPIs\n");
+ 		irq_dispose_mapping(sbi_ipi_virq);
+@@ -75,7 +75,7 @@
+ 			  "irqchip/sbi-ipi:starting",
+ 			  sbi_ipi_starting_cpu, NULL);
+ 
+-	riscv_ipi_set_virq_range(virq, BITS_PER_BYTE);
++	riscv_ipi_set_virq_range(virq, (BITS_PER_BYTE + IS_ENABLED(CONFIG_RISCV_HSM_CPU_LEASE)));
+ 	pr_info("providing IPIs using SBI IPI extension\n");
+ 
+ 	/*

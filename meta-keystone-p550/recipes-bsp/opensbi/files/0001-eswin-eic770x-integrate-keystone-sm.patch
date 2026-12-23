@@ -3,7 +3,7 @@ From: Keystone P550 Integration <keystone-p550@example.invalid>
 Date: Thu, 20 Aug 2026 00:00:00 +0800
 Subject: [PATCH] platform: eswin: integrate Keystone SM
 
-Compile the Keystone SM from the pinned VF2 source tree as part of the EIC770x
+Compile the Keystone SM from the local Keystone Group source tree as part of the EIC770x
 platform and initialize it on every hart from the platform final-init hook.
 
 Upstream-Status: Inappropriate [board integration]
@@ -76,5 +76,15 @@ index 922d45c..c505270 100644
  
  	fdt = sbi_scratch_thishart_arg1_ptr();
  	eic770x_modify_dt(fdt);
+@@ -313,7 +316,7 @@ const struct sbi_platform platform = {
+ 	.features		= 0,
+ 	.hart_count		= EIC770X_HART_COUNT,
+ 	.hart_index2id		= eic770x_hart_index2id,
+-	.hart_stack_size	= SBI_PLATFORM_DEFAULT_HART_STACK_SIZE,
++	.hart_stack_size	= 16384,
+ 	.heap_size =
+ 		SBI_PLATFORM_DEFAULT_HEAP_SIZE(EIC770X_HART_COUNT),
+ 	.platform_ops_addr	= (unsigned long)&platform_ops
+
 -- 
 2.34.1

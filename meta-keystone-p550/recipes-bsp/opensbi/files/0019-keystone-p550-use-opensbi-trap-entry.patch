@@ -12,19 +12,24 @@ the handler updates that same context with the enclave or restored host state.
 Upstream-Status: Inappropriate [P550/OpenSBI 1.6 integration]
 ---
  lib/sbi/sbi_trap.c       | 12 ++++++++++++
- keystone-sm/src/thread.c |  2 +-
- 2 files changed, 13 insertions(+), 1 deletion(-)
+ 1 file changed, 12 insertions(+)
 
 diff --git a/lib/sbi/sbi_trap.c b/lib/sbi/sbi_trap.c
 index 9b7e0b8..9cef840 100644
 --- a/lib/sbi/sbi_trap.c
 +++ b/lib/sbi/sbi_trap.c
-@@ -25,0 +26,5 @@
+@@ -23,6 +23,11 @@
+ #include <sbi/sbi_sse.h>
+ #include <sbi/sbi_timer.h>
+ #include <sbi/sbi_trap.h>
 +
 +#ifdef BOARD_P550_TEST
 +extern int cpu_is_enclave_context(void);
 +extern void sbi_trap_handler_keystone_enclave(struct sbi_trap_context *tcntx);
 +#endif
+ 
+ static void sbi_trap_error_one(const struct sbi_trap_context *tcntx,
+ 			       const char *prefix, u32 hartid, u32 depth)
 @@ -299,6 +304,13 @@ struct sbi_trap_context *sbi_trap_handler(struct sbi_trap_context *tcntx)
   */
  struct sbi_trap_context *sbi_trap_handler(struct sbi_trap_context *tcntx)
@@ -39,18 +44,3 @@ index 9b7e0b8..9cef840 100644
  	int rc = SBI_ENOTSUPP;
  	const char *msg = "trap handler failed";
  	struct sbi_scratch *scratch = sbi_scratch_thishart_ptr();
-diff --git a/keystone-sm/src/thread.c b/keystone-sm/src/thread.c
-index f83efca..ae69814 100644
---- a/keystone-sm/src/thread.c
-+++ b/keystone-sm/src/thread.c
-@@ -7,7 +7,7 @@
- #include "thread.h"
- 
- void switch_vector_enclave(void){
--  csr_write(mtvec, &trap_vector_enclave);
-+  csr_write(mtvec, &_trap_handler);
- }
- 
- void switch_vector_host(void){
--- 
-2.34.1

@@ -10,6 +10,7 @@ if [[ ! -x "${python_bin}" ]]; then
 fi
 
 mkdir -p "${project_dir}/sources"
+"${python_bin}" "${project_dir}/scripts/group-source-id.py" >/dev/null
 
 # Repair repositories copied through filesystems that did not preserve Unix
 # modes or symlinks. On a fresh Linux clone this is a harmless no-op.
@@ -20,8 +21,8 @@ mkdir -p "${project_dir}/sources"
 
 "${project_dir}/scripts/restore-source-modes.sh"
 
-# Fetch the additional board and Keystone repositories pinned in the lock file.
+# Fetch only pinned repositories. The local Keystone Group sources stay untouched.
 "${python_bin}" "${project_dir}/scripts/source-lock.py" fetch "$@"
 
 "${project_dir}/scripts/restore-source-modes.sh"
-"${python_bin}" "${project_dir}/scripts/source-lock.py" verify
+"${project_dir}/scripts/verify-sources.sh"

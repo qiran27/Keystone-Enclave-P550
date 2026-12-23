@@ -3,10 +3,10 @@ From: Keystone P550 project <2813480370@qq.com>
 Date: Tue, 25 Aug 2026 16:20:00 +0800
 Subject: [PATCH] misc: build the matching Keystone driver in tree
 
-Build the locked Keystone VF2 driver with the same configuration and
+Build the local Keystone Group driver with the same configuration and
 toolchain as the P550 kernel so CONFIG_MODVERSIONS CRCs always match.
 
-Upstream-Status: Inappropriate [P550 integration of locked Keystone VF2 code]
+Upstream-Status: Inappropriate [P550 integration of local Keystone Group code]
 ---
  drivers/misc/Kconfig  | 1 +
  drivers/misc/Makefile | 1 +

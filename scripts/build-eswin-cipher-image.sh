@@ -6,11 +6,11 @@ release="2025.11.00-HFP550"
 kernel_release="6.12.33-1-premier"
 machine="hifive-premier-p550"
 image_name="ubuntu-24.04-preinstalled-server-riscv64.img"
-default_bundle="${project_dir}/flash/hifive-premier-p550-${release}-keystone"
+default_bundle="${project_dir}/flash/hifive-premier-p550-${release}-baseline"
 base_image="${default_bundle}/${image_name}"
 payload="${project_dir}/artifacts/keystone/keystone-p550-payload.tar.zst"
 bootloader="${project_dir}/artifacts/keystone/bootloader_ddr5_secboot.bin"
-output_dir="${project_dir}/artifacts/eswin-cipher"
+output_dir="${project_dir}/artifacts/group-p550"
 force=0
 
 usage() {
@@ -83,6 +83,21 @@ for input in "${base_image}" "${payload}" "${bootloader}"; do
   }
 done
 
+group_id="$(python3 "$project_dir/scripts/group-source-id.py")"
+manifest="$(dirname "$bootloader")/bootchain-manifest.txt"
+if ! grep -Fxq "keystone_group_sha256=$group_id" "$manifest" ||
+   ! grep -Fxq "sha256=$(sha256sum "$bootloader" | awk '{print $1}')" "$manifest"; then
+  echo "Build the Group bootchain with this source tree first." >&2
+  exit 3
+fi
+payload_manifest="$(tar --zstd -xOf "$payload" ./PAYLOAD-MANIFEST.txt)"
+grep -Fxq "keystone_group_sha256=$group_id" <<<"$payload_manifest" || {
+  echo "Rebuild the payload from this Keystone Group tree." >&2
+  exit 3
+}
+base_image="$(realpath "$base_image")"
+payload="$(realpath "$payload")"
+bootloader="$(realpath "$bootloader")"
 mkdir -p "${output_dir}"
 output_dir="$(cd "${output_dir}" && pwd)"
 case "${output_dir}" in
@@ -95,13 +110,14 @@ esac
 
 output_image="${output_dir}/${image_name%.img}-keystone-eswin-cipher.img"
 output_bootloader="${output_dir}/bootloader_ddr5_secboot.bin"
+[[ "$base_image" != "$(realpath -m "$output_image")" ]] || { echo "Input and output images must differ." >&2; exit 2; }
 if [[ -e "${output_image}" ]]; then
   if (( force == 0 )); then
     echo "Generated image already exists: ${output_image}" >&2
     echo "Use --force to replace only this generated copy." >&2
     exit 2
   fi
-  rm -f -- "${output_image}"
+  echo "Replacing the generated image after input checks."
 fi
 
 cd "${project_dir}"
@@ -131,7 +147,7 @@ kernel_config="${kernel_work}/.config"
 kernel_map="${kernel_work}/System.map"
 kernel_dtb="${kernel_work}/arch/riscv/boot/dts/eswin/eic7700-hifive-premier-p550.dtb"
 modules_archive="$(find -L "${deploy_dir}" -maxdepth 1 -type f \
-  -name 'modules-*.tgz' -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)"
+  -name 'modules-*.tgz' -printf '%T@ %p\n' | sort -nr | sed -n '1p' | cut -d' ' -f2-)"
 
 for artifact in "${kernel_image}" "${kernel_config}" "${kernel_map}" \
   "${kernel_dtb}" "${modules_archive}"; do
@@ -141,6 +157,12 @@ for artifact in "${kernel_image}" "${kernel_config}" "${kernel_map}" \
   }
 done
 
+[[ "$group_id" == "$(python3 scripts/group-source-id.py)" ]] || { echo "Group source changed during build" >&2; exit 3; }
+for setting in RISCV_HSM_CPU_LEASE HOTPLUG_CPU NO_HZ_FULL RCU_NOCB_CPU CMDLINE_EXTEND; do
+  grep -Fxq "CONFIG_$setting=y" "$kernel_config" || { echo "Missing CONFIG_$setting" >&2; exit 3; }
+done
+grep -Fq 'isolcpus=domain,managed_irq,1-3 nohz_full=1-3 rcu_nocbs=1-3 irqaffinity=0' "$kernel_config"
+grep -Fxq CONFIG_CMA_SIZE_MBYTES=256 "$kernel_config"
 if ! file "${kernel_image}" | grep -q 'PE32+'; then
   echo "The generated RISC-V Image is not an EFI-stub PE executable." >&2
   exit 3
@@ -178,6 +200,10 @@ for module_name in eswin-mailbox es_cipher keystone-driver; do
   fi
 done
 
+group_module="$(find "$module_stage" -name 'keystone-driver.ko*' -type f -print -quit)"
+[[ "$(modinfo -F version "$group_module")" == "1.0.0-group-pmp-v6" ]] || {
+  echo "Stale Keystone kernel module" >&2; exit 3;
+}
 payload_kernel="$(awk -F= '$1 == "kernel" {print $2; exit}' \
   "${payload_stage}/PAYLOAD-MANIFEST.txt")"
 if [[ "${payload_kernel}" != "${kernel_release}" ]]; then
@@ -205,7 +231,7 @@ for package_name in "${!eswin_sha256[@]}"; do
 done
 
 echo "Copying the official Ubuntu image before modification..."
-cp --reflink=auto --sparse=always "${base_image}" "${output_image}"
+cp --remove-destination --reflink=auto --sparse=always "${base_image}" "${output_image}"
 sync
 
 sudo -v
@@ -241,8 +267,11 @@ sudo install -D -m 0644 \
   "${payload_stage}/rootfs/etc/modules-load.d/keystone.conf" \
   "${root_mount}/etc/modules-load.d/keystone.conf"
 sudo mkdir -p "${root_mount}/usr/share/keystone"
-sudo cp -a "${payload_stage}/rootfs/usr/share/keystone/." \
+sudo cp -a --no-preserve=ownership "${payload_stage}/rootfs/usr/share/keystone/." \
   "${root_mount}/usr/share/keystone/"
+sudo install -m 0644 "$manifest" "${root_mount}/usr/share/keystone/bootchain-manifest.txt"
+sudo install -m 0755 "$project_dir/scripts/validate-eswin-cipher-on-board.sh" \
+  "${root_mount}/usr/share/keystone/validate-eswin-cipher-on-board.sh"
 
 sudo cp -a "${payload_stage}/eswin-rootfs/usr/." "${root_mount}/usr/"
 sudo install -D -m 0644 \
@@ -279,6 +308,7 @@ board=${machine}
 release_base=${release}
 kernel=${kernel_release}
 kernel_source_revision=$(git -C sources/riscv-linux rev-parse HEAD)
+keystone_group_sha256=$group_id
 kernel_config=SiFive P550 config plus ESWIN mailbox/cipher and Keystone modules
 eswin_driver_source=eswincomputing/linux-stable linux-6.6.18-EIC7X
 eswin_driver_revision=fc6038c00e006226e3bd504d2679c534eabf5503

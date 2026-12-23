@@ -22,15 +22,15 @@ git diff --cached --check
 echo "PASS: Git whitespace checks"
 
 unexpected=()
-while IFS= read -r tracked; do
+while IFS= read -r -d '' tracked; do
   case "${tracked}" in
-    sources/.gitkeep) ;;
+    sources/.gitkeep|sources/keystone-group-p550/*) ;;
     sources/*|build/*|downloads/*|sstate-cache/*|release-cache/*|\
     artifacts/*|flash/*|.venv/*|tmp/*)
       unexpected+=("${tracked}")
       ;;
   esac
-done < <(git ls-files)
+done < <(git ls-files -z)
 
 if (( ${#unexpected[@]} > 0 )); then
   echo "Generated data or component clones are tracked:" >&2
@@ -39,19 +39,29 @@ if (( ${#unexpected[@]} > 0 )); then
 fi
 echo "PASS: generated directories are not tracked"
 
-while IFS= read -r tracked; do
-  tracked_size="$(git cat-file -s ":${tracked}")"
-  if (( tracked_size > 2 * 1024 * 1024 )); then
-    echo "Unexpectedly large tracked file (${tracked_size} bytes): ${tracked}" >&2
-    exit 2
-  fi
-done < <(git ls-files)
-echo "PASS: no tracked file exceeds 2 MiB"
+git ls-files -z | python3 -c '
+import os, subprocess, sys
+paths = sys.stdin.buffer.read().split(b"\0")[:-1]
+inputs = b"".join(b":" + path + b"\n" for path in paths)
+sizes = subprocess.check_output(["git", "cat-file", "--batch-check=%(objectsize)"], input=inputs).splitlines()
+if len(paths) != len(sizes):
+    sys.exit("Cannot verify staged paths")
+for path, size in zip(paths, sizes):
+    limit = 8 if path == b"sources/keystone-group-p550/group-pmp-test/sqlite-bench-master/sqlite3.c" else 2
+    if int(size) > limit * 1024**2:
+        sys.exit("Oversize source file: " + os.fsdecode(path))
+'
+echo "PASS: source size limits (2 MiB, SQLite amalgamation 8 MiB)"
 
-if [[ -d sources/keystone-vf2/.git && -x .venv/bin/python ]]; then
+if [[ -d sources/bitbake/.git && -x .venv/bin/python ]]; then
   ./scripts/verify-sources.sh
-elif [[ -d sources/keystone-vf2/.git ]]; then
-  echo "SKIP: source revision check (project Python environment is absent)"
+elif [[ -d sources/keystone-group-p550/sm ]]; then
+  python3 scripts/group-source-id.py
+  if [[ -d sources/bitbake/.git ]] && python3 -c 'import yaml' 2>/dev/null; then
+    python3 scripts/source-lock.py verify
+  else
+    echo "SKIP: pin checks need downloaded sources and PyYAML"
+  fi
 else
   echo "SKIP: source revision check (sources have not been fetched)"
 fi
